@@ -51,15 +51,19 @@ async function loadWorkspace(){
  if(p.role==='owner'){branchId=null;}else if(p.role==='accountant'){branchId=null;}else{if(!p.branch_id)throw new Error('No shop is assigned to your account. Ask the owner to assign your account.');if(!branches.some(x=>x.id===p.branch_id))throw new Error('Your assigned shop is not active or could not be found.');branchId=p.branch_id;}
  await refreshData();showApp();
 }
+async function fetchAll(make,cap){cap=cap||50000;let out=[];for(let from=0;;from+=1000){const r=await make().range(from,from+999);if(r.error)return r;const d=r.data||[];out=out.concat(d);if(d.length<1000||out.length>=cap)break}return{data:out,error:null}}
+let stockMap=null;
 async function refreshData(){
- const [pr,mv,sl,pu,ex]=await Promise.all([
- db.from('products').select('*').eq('business_id',business.id).order('name').limit(5000),
- db.from('stock_movements').select('*').eq('business_id',business.id).order('created_at',{ascending:false}).limit(10000),
- db.from('sales').select('*,sale_items(*)').eq('business_id',business.id).order('created_at',{ascending:false}).limit(3000),
- db.from('purchases').select('*').eq('business_id',business.id).order('created_at',{ascending:false}).limit(2000),
- db.from('expenses').select('*').eq('business_id',business.id).order('created_at',{ascending:false}).limit(3000)
+ const bz=business.id,[pr,mv,sl,pu,ex,lv]=await Promise.all([
+ fetchAll(()=>db.from('products').select('*').eq('business_id',bz).order('name').order('id')),
+ fetchAll(()=>db.from('stock_movements').select('*').eq('business_id',bz).order('created_at',{ascending:false}).order('id')),
+ fetchAll(()=>db.from('sales').select('*,sale_items(*)').eq('business_id',bz).order('created_at',{ascending:false}).order('id')),
+ fetchAll(()=>db.from('purchases').select('*').eq('business_id',bz).order('created_at',{ascending:false}).order('id')),
+ fetchAll(()=>db.from('expenses').select('*').eq('business_id',bz).order('created_at',{ascending:false}).order('id')),
+ fetchAll(()=>db.from('stock_levels').select('*').eq('business_id',bz).order('product_id').order('branch_id'))
  ]);
  for(const r of [pr,mv,sl,pu,ex])if(r.error)throw r.error;products=pr.data||[];moves=mv.data||[];sales=sl.data||[];purchases=pu.data||[];expenses=ex.data||[];
+ if(lv&&!lv.error&&((lv.data||[]).length||!moves.length)){stockMap={b:{},p:{}};(lv.data||[]).forEach(x=>{const q=Number(x.qty||0);stockMap.b[x.branch_id+'|'+x.product_id]=(stockMap.b[x.branch_id+'|'+x.product_id]||0)+q;stockMap.p[x.product_id]=(stockMap.p[x.product_id]||0)+q})}else stockMap=null;
 }
 function showApp(){ $('login').classList.add('hidden');$('app').classList.remove('hidden');$('signout').classList.remove('hidden');$('helpBtn').classList.remove('hidden');$('who').textContent=user.email;$('roleLabel').textContent=(roleName[profile.role]||profile.role).toUpperCase();$('hello').textContent='Welcome, '+(profile.full_name||user.email);$('branchControl').classList.toggle('hidden',!(profile.role==='owner'||profile.role==='accountant'));$('branchSelect').innerHTML=`<option value="" ${!branchId?'selected':''}>All shops</option>`+branches.map(b=>`<option value="${b.id}" ${b.id===branchId?'selected':''}>${esc(b.name)}</option>`).join('');$('branchSelect').onchange=()=>{branchId=$('branchSelect').value;render()};document.querySelectorAll('.owner-only').forEach(e=>e.classList.toggle('hidden',profile.role!=='owner'));render();}
 function showLoginError(msg){$('loginMsg').textContent=msg;$('loginMsg').className='notice error'}
@@ -73,7 +77,7 @@ $('codeForm').onsubmit=async e=>{e.preventDefault();const code=$('resetCode').va
 
 $('signout').onclick=async()=>{await stopScanner();await db.auth.signOut();user=null;profile=null;$('app').classList.add('hidden');$('login').classList.remove('hidden');$('signout').classList.add('hidden');$('helpBtn').classList.add('hidden');$('who').textContent='Not signed in';cart=[];draftSeq=1;drafts=[{n:1,cart:cart,customer:'',method:'Cash',discount:'',paid:''}];activeDraft=0};
 db.auth.onAuthStateChange((event,session)=>{if(event==='SIGNED_OUT')return;if(event==='PASSWORD_RECOVERY'){window.__recovering=true;showReset(true);return}if(event==='SIGNED_IN'&&session?.user&&!user){setTimeout(async()=>{if(user||window.__registering||window.__recovering||RECOVERY_LINK)return;user=session.user;try{await loadWorkspace()}catch(e){showLoginError(e.message);await db.auth.signOut();user=null}},0)}});
-function stockFor(pid,bid){return moves.filter(m=>m.product_id===pid&&(!bid?true:m.branch_id===bid)).reduce((a,m)=>a+Number(m.quantity),0)}
+function stockFor(pid,bid){if(stockMap)return bid?(stockMap.b[bid+'|'+pid]||0):(stockMap.p[pid]||0);return moves.filter(m=>m.product_id===pid&&(!bid?true:m.branch_id===bid)).reduce((a,m)=>a+Number(m.quantity),0)}
 function stockByBranch(pid){return branches.map(b=>({name:b.name,qty:stockFor(pid,b.id)}))}
 /* ===== 3-level packaging (Box > Ambalage > Fita). Stock is always stored in the smallest unit (Fita). ===== */
 function packInfo(p){if(!p||!p.pack_l1_name)return null;const a=Number(p.pack_l2_per_l1)||0,b=Number(p.pack_l3_per_l2)||0;if(a<1||b<1)return null;const base=Number(p.sell_price)||0;return{n1:p.pack_l1_name,n2:p.pack_l2_name||'Ambalage',n3:p.pack_l3_name||'Fita',a,b,f1:a*b,f2:b,p1:Number(p.sell_price_l1)||base*a*b,p2:Number(p.sell_price_l2)||base*b,p3:base}}
